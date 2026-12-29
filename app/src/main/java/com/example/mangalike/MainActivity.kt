@@ -40,6 +40,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var traductor: Traductor
+    private lateinit var nav: LinearLayout
+    private lateinit var modoInmersivo: ModoInmersivo
     private lateinit var direccionLector: TextView
     private lateinit var barraUrl: View
     private lateinit var favoritos: LinearLayout
@@ -48,7 +50,9 @@ class MainActivity : AppCompatActivity() {
     private val iconos = mutableListOf<ImageView>()
     private val nombres = mutableListOf<TextView>()
     private val prefs by lazy { getSharedPreferences("MichiTrad", MODE_PRIVATE) }
+
     private var actual = 0
+    private var enPausa = false
     private val pedidos = mutableSetOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,7 +68,7 @@ class MainActivity : AppCompatActivity() {
         pantallas.forEach { contenido.addView(it, FrameLayout.LayoutParams(ANCHO, ANCHO)) }
 
         // Barra inferior con borde superior sutil y efecto en botones
-        val nav = fila().apply {
+        nav = fila().apply {
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#E61A1D26"))
                 setStroke(dp(1), Color.parseColor("#2A2F3E"))
@@ -395,6 +399,7 @@ class MainActivity : AppCompatActivity() {
                     direccionLector.text = "🔒 $url"
                     guardarHistorial(view.title ?: url, url)
                     traductor.iniciar()
+                    modoInmersivo.prepararPagina()
                 }
             }
         }
@@ -445,8 +450,10 @@ class MainActivity : AppCompatActivity() {
         barraUrl = arriba
 
         webView.setOnScrollChangeListener { _, _, y, _, anterior ->
-            if (y > anterior + 10) barraUrl.visibility = View.GONE
-            if (y < anterior - 10) barraUrl.visibility = View.VISIBLE
+            if (!modoInmersivo.activo) {
+                if (y > anterior + 10) barraUrl.visibility = View.GONE
+                if (y < anterior - 10) barraUrl.visibility = View.VISIBLE
+            }
         }
 
         // --- Contenedor inferior flotante (píldora + panel Glassmorphism) ---
@@ -500,6 +507,7 @@ class MainActivity : AppCompatActivity() {
 
         // Derecha: Pausa, A- y A+
         val nombresFuente = listOf("Pequeño", "Normal", "Grande")
+
         val btnPausa = ImageView(this).apply {
             setImageResource(R.drawable.pause_24px)
             setColorFilter(Color.WHITE)
@@ -507,8 +515,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(36))
             aplicarEfectoToque(this)
             setOnClickListener {
+                enPausa = !enPausa
                 traductor.pausar()
-                avisar("Traducción pausada / reanudada")
+                setColorFilter(if (enPausa) CIAN else Color.WHITE)
+                avisar(if (enPausa) "Traducción pausada" else "Traducción reanudada")
             }
         }
         val btnMenos = texto("A-", 15f, Color.WHITE).apply {
@@ -520,6 +530,7 @@ class MainActivity : AppCompatActivity() {
                 if (actualFuente > 0) {
                     val nuevo = actualFuente - 1
                     prefs.edit().putInt("fuente", nuevo).apply()
+                    traductor.aplicarEscala()
                     avisar("Tamaño de letra: ${nombresFuente[nuevo]}")
                 } else {
                     avisar("Ya está en el tamaño más pequeño")
@@ -535,6 +546,7 @@ class MainActivity : AppCompatActivity() {
                 if (actualFuente < 2) {
                     val nuevo = actualFuente + 1
                     prefs.edit().putInt("fuente", nuevo).apply()
+                    traductor.aplicarEscala()
                     avisar("Tamaño de letra: ${nombresFuente[nuevo]}")
                 } else {
                     avisar("Ya está en el tamaño más grande")
@@ -553,6 +565,10 @@ class MainActivity : AppCompatActivity() {
         capa.addView(contenedorFlotante, FrameLayout.LayoutParams(ANCHO, AJUSTE, Gravity.BOTTOM).apply {
             setMargins(dp(14), 0, dp(14), dp(14))
         })
+
+        modoInmersivo = ModoInmersivo(webView, capa, prefs) {
+            listOf(arriba, contenedorFlotante, nav)
+        }
 
         return columna().apply {
             addView(arriba)
@@ -604,7 +620,10 @@ class MainActivity : AppCompatActivity() {
             filaAuto.addView(texto("Traducción automática al cargar", 14f), peso())
             filaAuto.addView(SwitchCompat(context).apply {
                 isChecked = prefs.getBoolean("auto", true)
-                setOnCheckedChangeListener { _, v -> prefs.edit().putBoolean("auto", v).apply() }
+                setOnCheckedChangeListener { _, v ->
+                    prefs.edit().putBoolean("auto", v).apply()
+                    traductor.aplicarAuto()
+                }
             })
             addView(filaAuto)
         }, margen(12))
@@ -658,7 +677,11 @@ class MainActivity : AppCompatActivity() {
             }
             botones.forEachIndexed { i, b ->
                 aplicarEfectoToque(b)
-                b.setOnClickListener { prefs.edit().putInt("fuente", i).apply(); pintarFuente() }
+                b.setOnClickListener {
+                    prefs.edit().putInt("fuente", i).apply()
+                    pintarFuente()
+                    traductor.aplicarEscala()
+                }
                 contenedorFuente.addView(b, peso())
             }
             pintarFuente()
@@ -732,6 +755,9 @@ class MainActivity : AppCompatActivity() {
 
     // 3. Efecto activo en los botones inferiores (píldora con degradado suave y animación)
     private fun mostrar(indice: Int) {
+        if (indice != 1 && ::modoInmersivo.isInitialized && modoInmersivo.activo) {
+            modoInmersivo.salir()
+        }
         actual = indice
         pantallas.forEachIndexed { i, v -> v.visibility = if (i == indice) View.VISIBLE else View.GONE }
         for (i in iconos.indices) {

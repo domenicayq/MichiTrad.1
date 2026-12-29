@@ -53,6 +53,26 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
     fun alternar() = web.evaluateJavascript("window.__mt && __mt.alternar();", null)
     fun pausar() = web.evaluateJavascript("window.__mt && __mt.pausar();", null)
 
+    fun aplicarEscala() {
+        val escala = when (prefs.getInt("fuente", 1)) {
+            0 -> 0.85f
+            2 -> 1.25f
+            else -> 1.0f
+        }
+        web.evaluateJavascript(
+            "window.__mt && window.__mt.cambiarEscala($escala);",
+            null
+        )
+    }
+
+    fun aplicarAuto() {
+        val auto = prefs.getBoolean("auto", true)
+        web.evaluateJavascript(
+            "window.__mt && window.__mt.setAuto($auto);",
+            null
+        )
+    }
+
     @JavascriptInterface
     fun imagen(gen: Int, id: Int, datos: String, url: String, pagina: String) {
         try {
@@ -105,10 +125,13 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
             val lista = JSONArray()
             globos.forEachIndexed { i, grupo ->
                 if (!tareas[i].isSuccessful) return@forEachIndexed
+                val original = unir(grupo).trim().lowercase()
+                val traducido = tareas[i].result.trim()
+                if (traducido.lowercase() == original) return@forEachIndexed
                 val caja = Rect(grupo[0].boundingBox!!)
                 grupo.forEach { caja.union(it.boundingBox!!) }
                 val altoLinea = grupo.map { it.boundingBox!!.height() }.average()
-                val margen = (altoLinea * 0.35).toInt()
+                val margen = (altoLinea * 0.15).toInt()
                 caja.inset(-margen, -margen)
                 caja.intersect(0, 0, ancho, alto)
                 lista.put(
@@ -125,7 +148,6 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         }
     }
 
-    // Junta las líneas cercanas: son del mismo globo
     private fun agrupar(lineas: List<Text.Line>): List<List<Text.Line>> {
         val grupos = mutableListOf<List<Text.Line>>()
         for (linea in lineas) {
@@ -143,10 +165,10 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         val alto = minOf(a.height(), b.height())
         val cruceX = minOf(a.right, b.right) - maxOf(a.left, b.left)
         val huecoY = maxOf(a.top, b.top) - minOf(a.bottom, b.bottom)
-        return (cruceX > 0 && huecoY < alto * 0.8) || (huecoY < 0 && -cruceX < alto * 0.6)
+        return (cruceX > 0 && huecoY < alto * 0.9) ||
+                (huecoY < 0 && -cruceX < alto * 0.5)
     }
 
-    // Une las líneas, incluidas las palabras cortadas con guion
     private fun unir(grupo: List<Text.Line>) = grupo.fold("") { total, linea ->
         when {
             total.isEmpty() -> linea.text
@@ -155,16 +177,18 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         }
     }
 
-    // Descarta basura como "wgh" o "crwg"
     private fun esTexto(t: String) =
         t.count { it.isLetter() } >= 2 && t.lowercase().any { it in "aeiouy" }
 
-    // Sonidos dibujados: muchos símbolos raros, o una sola palabra gigante
     private fun esSonido(t: String, grupo: List<Text.Line>, normal: Int): Boolean {
+        val limpio = t.trim().uppercase().replace(Regex("[^A-Z]"), "")
+        if (limpio in ONOMATOPEYAS) return true
+        if (Regex("(.)\\1{2,}").containsMatchIn(limpio)) return true
+
         val visibles = t.filter { !it.isWhitespace() && it !in ".,!?…-'\"" }
         val rarezas = visibles.count { !it.isLetter() }
         val gigante = !t.trim().contains(' ') &&
-                grupo[0].boundingBox!!.height() > normal * 2
+                grupo[0].boundingBox!!.height() > normal * 1.6
         return rarezas > visibles.length * 0.4 || gigante
     }
 
@@ -181,7 +205,17 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
     }
 
     companion object {
+        private val ONOMATOPEYAS = setOf(
+            "CLANG", "CLANK", "CRACK", "CRASH", "BOOM", "BANG", "POW", "BAM",
+            "WHOOSH", "SWOOSH", "SWISH","PANT", "SLASH", "STAB", "THUD", "THUMP",
+            "SLAM", "SNAP", "POP", "SPLASH", "DRIP", "STEP", "TAP", "KNOCK",
+            "RING", "BEEP", "BUZZ", "CLICK", "CLACK", "GRRR", "ROAR", "GROWL",
+            "HISS", "SIGH", "GASP", "GULP", "HUFF", "PUFF", "SNIFF", "SOB",
+            "HAHA", "HEHE", "KUKUKU", "RUSTLE", "CREAK","SLUMP", "SCREECH", "SHATTER",
+            "SMASH", "CRUNCH", "SQUISH", "SPLAT","THROP","DING","FWOOSH" ,"ZAP", "FZZT"
+        )
         private const val SCRIPT = """
+            
 (function (gen, adelante, escala, pausado) {
   if (window.__mt) return;
   var ocupado = false, visible = true, n = 0, imagenes = {}, espera = null;
@@ -218,8 +252,11 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         var c = document.createElement('canvas');
         var k = Math.min(1, 1600 / img.naturalWidth);
         c.width = img.naturalWidth * k; c.height = img.naturalHeight * k;
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        datos = c.toDataURL('image/jpeg', 0.9);
+        var ctx = c.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        datos = c.toDataURL('image/jpeg', 0.95);
       } catch (e) {}
       AndroidMT.imagen(gen, id, datos, img.src, location.href);
       return;
@@ -237,19 +274,24 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
       if (!sirve(img) || img.src !== pedido.src) { delete img.mtSrc; return; }
       var p = img.parentElement;
       if (getComputedStyle(p).position === 'static') p.style.position = 'relative';
+      p.style.overflow = 'hidden';
       bloques.forEach(function (b) {
+        var bx = Math.max(0, Math.min(0.98, b.x));
+        var by = Math.max(0, Math.min(0.98, b.y));
+        var bw = Math.max(0.01, Math.min(1 - bx, b.w));
+        var bh = Math.max(0.01, Math.min(1 - by, b.h));
+
         var d = document.createElement('div');
         var s = document.createElement('span');
         d.className = 'mt-parche';
         d.mtImg = img;
         d.setAttribute('data-mt-src', img.src);
-        d.style.cssText = 'position:absolute;z-index:9999;display:flex;align-items:center;' +
-          'background:#fff;border-radius:12px;pointer-events:none;padding:2px;' +
-          'box-sizing:border-box;' +
-          'left:' + (img.offsetLeft + b.x * img.offsetWidth) + 'px;' +
-          'top:' + (img.offsetTop + b.y * img.offsetHeight) + 'px;' +
-          'width:' + (b.w * img.offsetWidth) + 'px;' +
-          'height:' + (b.h * img.offsetHeight) + 'px;';
+d.style.cssText = 'position:absolute;z-index:1;display:flex;align-items:center;' +          'background:#fff;border-radius:12px;pointer-events:none;padding:2px;' +
+          'box-sizing:border-box;overflow:hidden;' +
+          'left:' + (img.offsetLeft + bx * img.offsetWidth) + 'px;' +
+          'top:' + (img.offsetTop + by * img.offsetHeight) + 'px;' +
+          'width:' + (bw * img.offsetWidth) + 'px;' +
+          'height:' + (bh * img.offsetHeight) + 'px;';
         s.textContent = b.t;
         s.style.cssText = 'display:block;width:100%;min-width:0;text-align:center;color:#000;' +
           'line-height:1.1;letter-spacing:normal;' +
@@ -258,14 +300,12 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         d.appendChild(s);
         p.appendChild(d);
 
-        // Achica la letra hasta que quepa
         var letra = Math.min(22, Math.max(8, b.l * img.offsetHeight)) * escala;
         s.style.fontSize = letra + 'px';
         while (letra > 6 && (s.offsetHeight > d.clientHeight - 4 || s.scrollWidth > s.clientWidth)) {
           letra -= 0.5;
           s.style.fontSize = letra + 'px';
         }
-        if (s.offsetHeight > d.clientHeight - 4) d.style.height = 'auto';
       });
     },
     limpiar: function (g) {
@@ -281,8 +321,35 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
         d.style.visibility = visible ? 'visible' : 'hidden';
       });
     },
-    pausar: function () { pausado = !pausado; }
-  };
+pausar: function () {
+      pausado = !pausado;
+      if (pausado) {
+        visible = false;
+        document.querySelectorAll('.mt-parche').forEach(function (d) {
+          d.style.visibility = 'hidden';
+        });
+      } else {
+        visible = true;
+        document.querySelectorAll('.mt-parche').forEach(function (d) {
+          d.style.visibility = 'visible';
+        });
+      }
+    },
+    setAuto: function (activo) {
+      pausado = !activo;
+      visible = activo;
+      document.querySelectorAll('.mt-parche').forEach(function (d) {
+        d.style.visibility = activo ? 'visible' : 'hidden';
+      });
+    },
+    cambiarEscala: function (nuevaEscala) {
+      var factor = nuevaEscala / escala;
+      escala = nuevaEscala;
+      document.querySelectorAll('.mt-parche span').forEach(function (s) {
+        var actual = parseFloat(s.style.fontSize) || 12;
+        s.style.fontSize = Math.max(7, Math.min(26, actual * factor)) + 'px';
+      });
+    }  };
 
   new MutationObserver(function () {
     if (espera) return;
@@ -292,7 +359,7 @@ class Traductor(private val web: WebView, private val prefs: SharedPreferences) 
     attributeFilter: ['src', 'style', 'class', 'hidden']
   });
 
-  setInterval(revisar, 800);
+  setInterval(revisar, 400);
 })"""
     }
 }
